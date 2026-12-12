@@ -1,0 +1,269 @@
+diff --git a/drivers/display/sdl/bottom.c b/drivers/display/sdl/bottom.c
+index 02cd75bc14..1a35cca758 100644
+--- a/drivers/display/sdl/bottom.c
++++ b/drivers/display/sdl/bottom.c
+@@ -3,6 +3,14 @@
+ 
+ #include "bottom.h"
+ 
++#ifndef __EMSCRIPTEN__
++#include <errno.h>
++
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -11,6 +19,11 @@
+ #include <pthread.h>
+ #include <sdl_bottom.h>
+ 
++#ifndef __EMSCRIPTEN__
++#include "sim_shm.h"
++#define PBL_SDL_SHM 1
++#endif
++
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
+ #endif
+@@ -30,6 +43,13 @@ static bool s_sunlight;
+ static int s_scale = 1;
+ static const char *s_screenshot_path;
+ 
++// Set by -F: frames go to POSIX shared memory instead of the SDL window.
++#ifdef PBL_SDL_SHM
++static char s_shm_name[256];
++static struct pbl_sim_shm *s_shm;
++static size_t s_shm_size;
++#endif
++
+ static SDL_Window *s_window;
+ static SDL_Renderer *s_renderer;
+ static SDL_Texture *s_texture;
+@@ -66,6 +86,79 @@ static bool prv_masked(int x, int y) {
+   return qx < s_mask[qy];
+ }
+ 
++// With s_lock held.
++#ifdef PBL_SDL_SHM
++static void prv_shm_close(void) {
++  if (s_shm != nullptr) {
++    munmap(s_shm, s_shm_size);
++    s_shm = nullptr;
++  }
++  s_shm_size = 0;
++}
++
++// With s_lock held, before the first frame.
++static void prv_shm_open(int width, int height, const uint8_t *mask) {
++  prv_shm_close();
++
++  const size_t bytes = (size_t)width * (size_t)height;
++  const size_t size = PBL_SIM_SHM_FRAME_OFFSET + bytes;
++  const int fd = shm_open(s_shm_name, O_CREAT | O_RDWR, 0600);
++  if (fd < 0) {
++    fprintf(stderr, "shm_open(%s): %s\n", s_shm_name, strerror(errno));
++    return;
++  }
++  if (ftruncate(fd, (off_t)size) != 0) {
++    fprintf(stderr, "ftruncate(%s): %s\n", s_shm_name, strerror(errno));
++    close(fd);
++    return;
++  }
++  void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++  if (p == MAP_FAILED) {
++    fprintf(stderr, "mmap(%s): %s\n", s_shm_name, strerror(errno));
++    close(fd);
++    return;
++  }
++
++  close(fd);
++  s_shm = p;
++  s_shm_size = size;
++
++  struct pbl_sim_shm *shm = s_shm;
++  memset(shm, 0, sizeof(*shm));
++  shm->version = PBL_SIM_SHM_VERSION;
++  shm->width = (uint32_t)width;
++  shm->height = (uint32_t)height;
++  shm->format = PBL_SIM_SHM_FORMAT_XRGB2222;
++  shm->frame_bytes = (uint32_t)bytes;
++
++  int rows = height / 2;
++  if (mask != nullptr && rows > 0) {
++    if (rows > (int)PBL_SIM_SHM_MAX_MASK) {
++      rows = (int)PBL_SIM_SHM_MAX_MASK;
++    }
++    shm->mask_rows = (uint32_t)rows;
++    memcpy(shm->mask, mask, (size_t)rows);
++  }
++
++  // Last, so a reader that sees the magic also sees the geometry.
++  __atomic_store_n(&shm->magic, PBL_SIM_SHM_MAGIC, __ATOMIC_RELEASE);
++}
++
++// With s_lock held. Any thread: the reader pairs this with a seqlock.
++static void prv_shm_publish(const uint8_t *fb) {
++  struct pbl_sim_shm *shm = s_shm;
++  if (shm == nullptr || shm->frame_bytes == 0) {
++    return;
++  }
++
++  const uint32_t seq = __atomic_load_n(&shm->sequence, __ATOMIC_RELAXED);
++  __atomic_store_n(&shm->sequence, seq + 1, __ATOMIC_RELAXED);
++  __atomic_thread_fence(__ATOMIC_SEQ_CST);
++  memcpy((uint8_t *)shm + PBL_SIM_SHM_FRAME_OFFSET, fb, shm->frame_bytes);
++  __atomic_store_n(&shm->sequence, seq + 2, __ATOMIC_RELEASE);
++}
++#endif // PBL_SDL_SHM
++
+ // With s_lock held.
+ static void prv_convert(void) {
+   for (int y = 0; y < s_height; y++) {
+@@ -90,14 +183,31 @@ void pbl_display_sdl__bottom_set_geometry(int width, int height, const uint8_t *
+     s_mask = malloc(height / 2);
+     memcpy(s_mask, mask, height / 2);
+   }
++#ifdef PBL_SDL_SHM
++  if (s_shm_name[0] != '\0') {
++    prv_shm_open(width, height, mask);
++  } else {
++    prv_convert();
++  }
++#else
+   prv_convert();
++#endif
+   pthread_mutex_unlock(&s_lock);
+ }
+ 
+ void pbl_display_sdl__bottom_update(const uint8_t *fb) {
+   pthread_mutex_lock(&s_lock);
++#ifdef PBL_SDL_SHM
++  if (s_shm_name[0] != '\0') {
++    prv_shm_publish(fb);
++  } else {
++    memcpy(s_raw, fb, s_width * s_height);
++    prv_convert();
++  }
++#else
+   memcpy(s_raw, fb, s_width * s_height);
+   prv_convert();
++#endif
+   pthread_mutex_unlock(&s_lock);
+   posix_host_wake();
+ }
+@@ -123,6 +233,11 @@ bool pbl_display_sdl__bottom_sunlight(void) {
+ }
+ 
+ static void prv_poll(void) {
++#ifdef PBL_SDL_SHM
++  if (s_shm_name[0] != '\0') {
++    return;
++  }
++#endif
+   pthread_mutex_lock(&s_lock);
+   if (!s_dirty) {
+     pthread_mutex_unlock(&s_lock);
+@@ -148,6 +263,15 @@ static void prv_poll(void) {
+ }
+ 
+ static void prv_exit(void) {
++#ifdef PBL_SDL_SHM
++  if (s_shm_name[0] != '\0') {
++    pthread_mutex_lock(&s_lock);
++    prv_shm_close();
++    pthread_mutex_unlock(&s_lock);
++    shm_unlink(s_shm_name);
++    return;
++  }
++#endif
+   if (s_screenshot_path == nullptr) {
+     return;
+   }
+@@ -186,8 +310,21 @@ static void prv_set_sunlight(const char *value) {
+   s_sunlight = true;
+ }
+ 
++#ifdef PBL_SDL_SHM
++static void prv_set_shm(const char *value) {
++  snprintf(s_shm_name, sizeof(s_shm_name), "%s%s", value[0] == '/' ? "" : "/", value);
++  // Headless: SDL starts on its dummy video driver, unless one was chosen.
++  setenv("SDL_VIDEODRIVER", "dummy", 0);
++}
++#endif
++
+ POSIX_HOST_OPTION(.flag = 's', .arg = "scale", .help = "window scale factor", .set = prv_set_scale)
+ POSIX_HOST_OPTION(.flag = 'S', .arg = "out.bmp", .help = "save the last frame here when quitting",
+                   .set = prv_set_screenshot)
+ POSIX_HOST_OPTION(.flag = 'l', .help = "show the colors as in sunlight (toggle with L)",
+                   .set = prv_set_sunlight)
++#ifdef PBL_SDL_SHM
++POSIX_HOST_OPTION(.flag = 'F', .arg = "NAME",
++                  .help = "publish frames to POSIX shared memory NAME instead of a window",
++                  .set = prv_set_shm)
++#endif
+diff --git a/drivers/display/sdl/sim_shm.h b/drivers/display/sdl/sim_shm.h
+new file mode 100644
+index 0000000000..6d11173361
+--- /dev/null
++++ b/drivers/display/sdl/sim_shm.h
+@@ -0,0 +1,56 @@
++/* SPDX-FileCopyrightText: 2026 Core Devices LLC */
++/* SPDX-License-Identifier: Apache-2.0 */
++
++#pragma once
++
++#include <stdint.h>
++
++// The native SDL display can publish its frames to POSIX shared memory
++// (`-F NAME`) instead of an SDL window. This header is the contract between
++// the display bottom half and whoever maps it, such as the Godot
++// proof-of-concept in tools/godot-pebble-sim. It depends on nothing but
++// <stdint.h>, so the reader can be a host program in another language.
++//
++// Layout: this header at offset 0, padded to PBL_SIM_SHM_FRAME_OFFSET, then
++// frame_bytes bytes of 8-bit XRGB2222 pixels. The writer publishes a frame
++// with a seqlock on `sequence`: odd while a frame is being copied, even when
++// it is complete, incremented twice per frame. A reader retries while it is
++// odd and until two reads of it match.
++//
++// `magic` is written last, with release ordering, so a reader that sees it
++// also sees the geometry.
++//
++// Linux only: the object lives under /dev/shm.
++
++#define PBL_SIM_SHM_MAGIC        0x50424C53u  // "PBLS"
++#define PBL_SIM_SHM_VERSION      1u
++
++#define PBL_SIM_SHM_FORMAT_XRGB2222 1u
++
++// The display bottom half keeps at most this many rows of the round mask (one
++// byte per row of the top half); the tallest supported panel needs 130.
++#define PBL_SIM_SHM_MAX_MASK     512u
++
++// Where the pixels start. The header is padded to this, leaving room to grow.
++#define PBL_SIM_SHM_FRAME_OFFSET 1024u
++
++struct pbl_sim_shm {
++  uint32_t magic;
++  uint32_t version;
++  uint32_t sequence;
++  uint32_t width;
++  uint32_t height;
++  uint32_t format;       // PBL_SIM_SHM_FORMAT_*
++  uint32_t frame_bytes;  // bytes of pixels after the header; == width * height
++  uint32_t mask_rows;    // rows of `mask` set, 0 for a rectangular display
++  uint8_t mask[PBL_SIM_SHM_MAX_MASK];
++  uint8_t pad[PBL_SIM_SHM_FRAME_OFFSET - (8u * 4u + PBL_SIM_SHM_MAX_MASK)];
++};
++
++#ifdef __cplusplus
++static_assert(sizeof(struct pbl_sim_shm) == PBL_SIM_SHM_FRAME_OFFSET,
++              "pbl_sim_shm must end where the frame starts");
++#else
++_Static_assert(sizeof(struct pbl_sim_shm) == PBL_SIM_SHM_FRAME_OFFSET,
++               "pbl_sim_shm must end where the frame starts");
++#endif
