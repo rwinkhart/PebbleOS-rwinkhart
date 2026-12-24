@@ -23,9 +23,11 @@ config NIMBLE_BLE_TRANSPORT_EVT_SIZE
     default 257 if NIMBLE_BLE_BREDR
 
 # The CC256x has no resolving list: the host resolves the private addresses of
-# bonded peers, or they could not reconnect after changing address.
+# bonded peers, or they could not reconnect after changing address. A controller
+# attached over the generic HCI UART, as the simulator and emulator do, may have
+# none either.
 config NIMBLE_BLE_HOST_BASED_PRIVACY
-    default y if BT_HCI_TI_CC256X
+    default y if BT_HCI_TI_CC256X || BT_HCI_UART
 
 # The CC2564B has no LE data length extension: none of its LE ACL packets
 # exceeds 27 bytes.
