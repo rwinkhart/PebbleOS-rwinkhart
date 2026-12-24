@@ -1,0 +1,64 @@
+diff --git a/pebble/apps/common/popups/notifications/notification_window.c b/pebble/apps/common/popups/notifications/notification_window.c
+index fdddf1314..fa1c75bed 100644
+--- a/pebble/apps/common/popups/notifications/notification_window.c
++++ b/pebble/apps/common/popups/notifications/notification_window.c
+@@ -8,6 +8,10 @@
+ #include <string.h>
+ 
+ #include <pbl/i18n/i18n.h>
++#ifdef CONFIG_CONSOLE
++#include <pbl/console/console.h>
++#endif
++#include <pbl/kernel/compiler.h>
+ #include <pbl/kernel/malloc.h>
+ #include <pbl/kernel/mutex.h>
+ #include <pbl/kernel/time.h>
+@@ -80,6 +84,18 @@ PBL_LOG_MODULE_DECLARE(service_alerts, CONFIG_SERVICE_ALERTS_LOG_LEVEL);
+ #define FIRST_PEEK_DELAY   PBL_IF_RECT_ELSE(500, 200)
+ #define PEEK_LAYER_HOLD_MS 250
+ 
++#ifdef CONFIG_CONSOLE
++// Simulator host notification event, sent on a console frame channel.
++#define HOST_NOTIFICATION_CHANNEL     'N'
++#define HOST_NOTIFICATION_EVENT_ADDED 1U
++
++typedef struct PBL_PACKED {
++  uint8_t event;
++  uint8_t type;
++  Uuid id;
++} HostNotificationEvent;
++#endif
++
+ // pop timer for window. Refreshed during any point of activity (button clicks)
+ static const unsigned int QUICK_DND_HOLD_MS = 800;
+ 
+@@ -110,6 +126,20 @@ static void prv_log_notification_vibe(const char *event, const Uuid *id) {
+   PBL_LOG_DBG("Notification vibe %s: %s", id_str, event);
+ }
+ 
++static void prv_publish_host_notification_added(const Uuid *id, NotificationType type) {
++#ifdef CONFIG_CONSOLE
++  const HostNotificationEvent event = {
++    .event = HOST_NOTIFICATION_EVENT_ADDED,
++    .type = (uint8_t)type,
++    .id = *id,
++  };
++  pbl_console_frame_send(HOST_NOTIFICATION_CHANNEL, 0U, &event, sizeof(event));
++#else
++  (void)id;
++  (void)type;
++#endif
++}
++
+ static AlertType prv_alert_type_for_notification_type(NotificationType type) {
+   switch (type) {
+     case NotificationMobile:
+@@ -1866,6 +1896,8 @@ static void prv_handle_notification_added_common(Uuid *id, NotificationType type
+     return;
+   }
+ 
++  prv_publish_host_notification_added(id, type);
++
+   // will fail and return early if already init'ed.
+   prv_init_notification_window(true /*is_modal*/, true /*allow_dismiss_all*/);
+ 
