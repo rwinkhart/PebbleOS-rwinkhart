@@ -146,6 +146,10 @@ pbl run -- -i app.pbw
 pebble install --qemu localhost:12344 --qemu-console localhost:12345 --pypkjs --platform emery app.pbw
 ```
 
+Alloy apps built with the Moddable SDK run too: the firmware includes the XS
+JavaScript engine, built for the host, and Samsa runs the ARM app that starts
+it.
+
 In a browser, the page installs a `.pbw` dropped on it, picked with **Open
 .pbw…**, or downloaded from a URL, also given as `?pbw=` in the page's
 address. The host of that URL has to allow other origins.

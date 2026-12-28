@@ -10,6 +10,10 @@ Moddable is enabled on the boards whose firmware configuration,
 passing `-DCONFIG_MODDABLE_XS=y` or `-DCONFIG_MODDABLE_XS=n` to
 `pbl configure`. The recovery firmware (PRF) cannot enable it.
 
+The native simulator enables it for the platforms that support Moddable: the
+engine is compiled for the host and the app's ARM bootstrap runs under Samsa.
+Moddable FFI is not available there, because the app's FFI builder is ARM code.
+
 ## Installable applications
 
 The JavaScript is stored in a resource. A small native C application bootstraps JavaScript execution by calling `moddable_createMachine`.

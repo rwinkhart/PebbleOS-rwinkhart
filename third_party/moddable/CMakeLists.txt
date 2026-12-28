@@ -265,6 +265,22 @@ pbl_include_directories(${includes})
 pbl_library_named(libxs)
 pbl_library_kind(stlib)
 pbl_library_sources(${sources})
+# ARM-only flags, for the watch targets; the native simulator builds the
+# engine for the host.
+set(moddable_arch_options
+  -mlittle-endian
+  -mthumb-interwork
+  -mtp=soft
+  -munaligned-access
+)
+set(moddable_host_options)
+if(CONFIG_ARCH_POSIX)
+  set(moddable_arch_options)
+  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    list(APPEND moddable_host_options -Wno-gnu-designator)
+  endif()
+endif()
+
 pbl_library_compile_options(
   -Os
   -Dpebble
@@ -279,10 +295,8 @@ pbl_library_compile_options(
   -fno-strict-aliasing
   -fomit-frame-pointer
   -fshort-enums
-  -mlittle-endian
-  -mthumb-interwork
-  -mtp=soft
-  -munaligned-access
+  ${moddable_arch_options}
+  ${moddable_host_options}
   -Wno-clobbered
   -Wno-sign-compare
   -Wno-strict-aliasing

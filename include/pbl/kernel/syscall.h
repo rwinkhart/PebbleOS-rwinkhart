@@ -145,6 +145,18 @@ void pbl_user_mode_enter(void);
  * @param ctx Argument passed to @p fn.
  */
 void pbl_user_call(void (*fn)(void *), void *ctx);
+#else
+/**
+ * @brief Call a function unprivileged from privileged thread mode.
+ *
+ * Without @c CONFIG_USERSPACE there is no unprivileged mode, so @p fn runs directly.
+ *
+ * @param fn Function to call.
+ * @param ctx Argument passed to @p fn.
+ */
+static inline void pbl_user_call(void (*fn)(void *), void *ctx) {
+  fn(ctx);
+}
 #endif
 
 /**

@@ -164,6 +164,15 @@ void moddable_create_machine(const ModdableCreationRecord *cr, uint32_t record_s
         creation.staticSize = 0;
       }
     }
+
+#ifdef CONFIG_SAMSA
+    // The native simulator runs the app's ARM code through Samsa, so the FFI
+    // builder the app hands over cannot be called from the firmware.
+    if (fxBuildFFI) {
+      APP_LOG(APP_LOG_LEVEL_ERROR, "Moddable FFI not supported in this build");
+      fxBuildFFI = nullptr;
+    }
+#endif
   }
 
   xsMachine *the = modCloneMachine(&creation, nullptr);
