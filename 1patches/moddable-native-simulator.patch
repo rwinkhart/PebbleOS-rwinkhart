@@ -1,0 +1,131 @@
+diff --git a/docs/development/emulation/native_simulator.md b/docs/development/emulation/native_simulator.md
+index bd855d5e4..545a89275 100644
+--- a/docs/development/emulation/native_simulator.md
++++ b/docs/development/emulation/native_simulator.md
+@@ -146,6 +146,10 @@ pbl run -- -i app.pbw
+ pebble install --qemu localhost:12344 --qemu-console localhost:12345 --pypkjs --platform emery app.pbw
+ ```
+ 
++Alloy apps built with the Moddable SDK run too: the firmware includes the XS
++JavaScript engine, built for the host, and Samsa runs the ARM app that starts
++it.
++
+ In a browser, the page installs a `.pbw` dropped on it, picked with **Open
+ .pbw…**, or downloaded from a URL, also given as `?pbw=` in the page's
+ address. The host of that URL has to allow other origins.
+diff --git a/docs/third_party/moddable.md b/docs/third_party/moddable.md
+index 617342781..3c5e07554 100644
+--- a/docs/third_party/moddable.md
++++ b/docs/third_party/moddable.md
+@@ -10,6 +10,10 @@ Moddable is enabled on the boards whose firmware configuration,
+ passing `-DCONFIG_MODDABLE_XS=y` or `-DCONFIG_MODDABLE_XS=n` to
+ `pbl configure`. The recovery firmware (PRF) cannot enable it.
+ 
++The native simulator enables it for the platforms that support Moddable: the
++engine is compiled for the host and the app's ARM bootstrap runs under Samsa.
++Moddable FFI is not available there, because the app's FFI builder is ARM code.
++
+ ## Installable applications
+ 
+ The JavaScript is stored in a resource. A small native C application bootstraps JavaScript execution by calling `moddable_createMachine`.
+diff --git a/include/pbl/kernel/syscall.h b/include/pbl/kernel/syscall.h
+index 90bd47fe1..99aa16ded 100644
+--- a/include/pbl/kernel/syscall.h
++++ b/include/pbl/kernel/syscall.h
+@@ -145,6 +145,18 @@ void pbl_user_mode_enter(void);
+  * @param ctx Argument passed to @p fn.
+  */
+ void pbl_user_call(void (*fn)(void *), void *ctx);
++#else
++/**
++ * @brief Call a function unprivileged from privileged thread mode.
++ *
++ * Without @c CONFIG_USERSPACE there is no unprivileged mode, so @p fn runs directly.
++ *
++ * @param fn Function to call.
++ * @param ctx Argument passed to @p fn.
++ */
++static inline void pbl_user_call(void (*fn)(void *), void *ctx) {
++  fn(ctx);
++}
+ #endif
+ 
+ /**
+diff --git a/pebble/apps/common/Kconfig b/pebble/apps/common/Kconfig
+index a487f4e4f..2410f8126 100644
+--- a/pebble/apps/common/Kconfig
++++ b/pebble/apps/common/Kconfig
+@@ -407,9 +407,11 @@ config APP_SDK_RV32IMC
+ config MODDABLE_XS
+     bool "Moddable XS JavaScript engine"
+     default PLATFORM_MODDABLE_XS
+-    depends on USERSPACE && APP_INSTALL
++    depends on APP_INSTALL && (USERSPACE || SAMSA) && !POSIX_EMSCRIPTEN
+     help
+-      Build Moddable XS support for running JavaScript apps.
++      Build Moddable XS support for running JavaScript apps. On a board
++      without userspace, the native simulator, Samsa interprets the ARM app
++      that bootstraps the engine.
+ 
+ config SYSTEM_RESOURCES_PACK
+     bool "System resource pack"
+diff --git a/pebble/apps/common/applib/moddable/moddable.c b/pebble/apps/common/applib/moddable/moddable.c
+index ffc7ebac7..4a2012d60 100644
+--- a/pebble/apps/common/applib/moddable/moddable.c
++++ b/pebble/apps/common/applib/moddable/moddable.c
+@@ -164,6 +164,15 @@ void moddable_create_machine(const ModdableCreationRecord *cr, uint32_t record_s
+         creation.staticSize = 0;
+       }
+     }
++
++#ifdef CONFIG_SAMSA
++    // The native simulator runs the app's ARM code through Samsa, so the FFI
++    // builder the app hands over cannot be called from the firmware.
++    if (fxBuildFFI) {
++      APP_LOG(APP_LOG_LEVEL_ERROR, "Moddable FFI not supported in this build");
++      fxBuildFFI = nullptr;
++    }
++#endif
+   }
+ 
+   xsMachine *the = modCloneMachine(&creation, nullptr);
+diff --git a/third_party/moddable/CMakeLists.txt b/third_party/moddable/CMakeLists.txt
+index 1828a69a5..6fd624c3f 100644
+--- a/third_party/moddable/CMakeLists.txt
++++ b/third_party/moddable/CMakeLists.txt
+@@ -265,6 +265,22 @@ pbl_include_directories(${includes})
+ pbl_library_named(libxs)
+ pbl_library_kind(stlib)
+ pbl_library_sources(${sources})
++# ARM-only flags, for the watch targets; the native simulator builds the
++# engine for the host.
++set(moddable_arch_options
++  -mlittle-endian
++  -mthumb-interwork
++  -mtp=soft
++  -munaligned-access
++)
++set(moddable_host_options)
++if(CONFIG_ARCH_POSIX)
++  set(moddable_arch_options)
++  if(CMAKE_C_COMPILER_ID MATCHES "Clang")
++    list(APPEND moddable_host_options -Wno-gnu-designator)
++  endif()
++endif()
++
+ pbl_library_compile_options(
+   -Os
+   -Dpebble
+@@ -279,10 +295,8 @@ pbl_library_compile_options(
+   -fno-strict-aliasing
+   -fomit-frame-pointer
+   -fshort-enums
+-  -mlittle-endian
+-  -mthumb-interwork
+-  -mtp=soft
+-  -munaligned-access
++  ${moddable_arch_options}
++  ${moddable_host_options}
+   -Wno-clobbered
+   -Wno-sign-compare
+   -Wno-strict-aliasing
